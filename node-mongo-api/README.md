@@ -9,6 +9,9 @@ Cada falha existe em `/vuln` e está corrigida em `/safe`. Os testes (`node --te
 | 3 | Mass assignment (API3) | `$set: req.body` | Allowlist: só `displayName` (string, até 50) | `"role":"admin"` promove em `/vuln`; ignorado em `/safe` |
 | 4 | Menor privilégio no banco | — | Usuário de aplicação só com `readWrite` em `bank` | Só enxerga o banco `bank`; `createUser` e leitura de `admin.system.users` são negados. (Atenção: `listDatabases` **não** é negado no MongoDB 4.0.5+, ele só filtra os bancos autorizados. Meu primeiro teste assumiu o contrário e falhou.) |
 
+## SAST × teste de segurança
+Com as regras públicas `p/javascript` e `p/nodejs`, o Semgrep encontrou **0 das 3 falhas** desta API. Igual ao laboratório .NET: injeção por operador, mass assignment e exposição de dados dependem do **formato do dado** e da **regra de negócio**. Quem segura a regressão aqui é o teste automatizado no CI.
+
 ## Outras decisões
 - **Senha:** `/vuln` compara texto puro (também é uma falha, de propósito). `/safe` usa **scrypt com salt** e comparação em tempo constante.
 - **Corpo limitado** a 10 KB (`express.json({ limit })`).
