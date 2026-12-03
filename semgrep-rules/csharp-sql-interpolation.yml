@@ -1,0 +1,12 @@
+rules:
+  - id: csharp-sql-string-interpolation
+    languages: [csharp]
+    severity: ERROR
+    message: >-
+      SQL montado com interpolação de string ($"... {valor} ..."). Se o valor vier do usuário, é SQL injection (CWE-89).
+      Use parâmetros (Npgsql: $1/$2 + Parameters.AddWithValue; EF Core: FromSqlInterpolated ou LINQ).
+    metadata:
+      cwe: "CWE-89"
+      owasp: "A03:2021 - Injection"
+      motivo: "As regras públicas p/csharp não cobriram Npgsql.CreateCommand com string interpolada neste laboratório."
+    pattern-regex: '\$"\s*(SELECT|INSERT|UPDATE|DELETE)\b[^"\n]*\{[^}]+\}'

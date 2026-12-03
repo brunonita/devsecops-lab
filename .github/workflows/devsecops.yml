@@ -182,8 +182,8 @@ jobs:
           dotnet test dotnet-bank-api/tests/BankApi.Tests --logger "console;verbosity=normal" --logger "trx;LogFileName=results.trx"
       - name: SAST (Semgrep, regras C#) no código da API
         run: |
-          docker run --rm -v "$PWD/dotnet-bank-api:/src" -w /src "$SEMGREP_IMAGE" \
-            semgrep scan --config p/csharp --config p/secrets --metrics off --json-output /src/semgrep-dotnet.json || true
+          docker run --rm -v "$PWD/dotnet-bank-api:/src" -v "$PWD/semgrep-rules:/rules:ro" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/csharp --config p/secrets --config /rules --metrics off --json-output /src/semgrep-dotnet.json || true
           python3 - <<'PY'
           import json
           r = json.load(open("dotnet-bank-api/semgrep-dotnet.json"))["results"]
