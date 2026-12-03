@@ -1,0 +1,150 @@
+# Pipeline DevSecOps de laboratório: varre o OWASP Juice Shop (app Node.js propositalmente vulnerável).
+# Política de gates:
+#   - Segredos NESTE repositório: BLOQUEIA (exit code != 0 falha o pipeline).
+#   - Achados no Juice Shop: ALERTA (é vulnerável de propósito); resultados vão para artefatos e para a aba Security.
+# Hardening: actions fixadas por SHA, imagens fixadas por versão, permissões mínimas por job.
+name: devsecops
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 9 * * 1"   # toda segunda, 06:00 BRT
+
+permissions:
+  contents: read
+
+env:
+  JUICE_SHOP_VERSION: v20.5.0
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
+  SEMGREP_IMAGE: semgrep/semgrep:1.188.0
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+  ZAP_IMAGE: zaproxy/zap-stable:latest
+
+jobs:
+  secrets-gate:
+    name: Segredos (gate deste repo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gitleaks no histórico do repositório (bloqueia)
+        run: |
+          docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
+            git /repo --redact --verbose --exit-code 1
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Baixar código do Juice Shop
+        run: git clone --depth 1 --branch "$JUICE_SHOP_VERSION" https://github.com/juice-shop/juice-shop.git target
+      - name: Semgrep (OWASP Top 10 + Node.js + segredos)
+        run: |
+          docker run --rm -v "$PWD/target:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/owasp-top-ten --config p/nodejs --config p/typescript --config p/secrets \
+            --metrics off --sarif --output /src/semgrep.sarif --json-output /src/semgrep.json || true
+      - name: Resumo
+        run: |
+          python3 - <<'PY'
+          import json, collections
+          d = json.load(open("target/semgrep.json"))
+          r = d.get("results", [])
+          sev = collections.Counter(x["extra"].get("severity", "?") for x in r)
+          print(f"Semgrep: {len(r)} achados", dict(sev))
+          top = collections.Counter(x["check_id"].split(".")[-1] for x in r).most_common(10)
+          with open("summary.md", "w") as f:
+              f.write(f"## SAST (Semgrep): {len(r)} achados {dict(sev)}\n\n| Regra | Qtde |\n|---|---|\n")
+              f.writelines(f"| {k} | {v} |\n" for k, v in top)
+          PY
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: target/semgrep.sarif
+          category: semgrep
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: semgrep
+          path: target/semgrep.*
+
+  sca:
+    name: SCA + SBOM (Trivy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Trivy na imagem do Juice Shop (dependências npm + SO)
+        run: |
+          mkdir -p out && chmod 777 out
+          IMG="bkimminich/juice-shop:$JUICE_SHOP_VERSION"
+          docker run --rm -v "$PWD/out:/out" -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --scanners vuln --format sarif --output /out/trivy.sarif "$IMG"
+          docker run --rm -v "$PWD/out:/out" -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --scanners vuln --format json --output /out/trivy.json "$IMG"
+          docker run --rm -v "$PWD/out:/out" -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --format cyclonedx --output /out/sbom.cdx.json "$IMG"
+      - name: Resumo
+        run: |
+          python3 - <<'PY'
+          import json, collections
+          d = json.load(open("out/trivy.json"))
+          vulns = [v for r in d.get("Results", []) for v in (r.get("Vulnerabilities") or [])]
+          sev = collections.Counter(v["Severity"] for v in vulns)
+          crit = sorted({(v["PkgName"], v["VulnerabilityID"], v.get("FixedVersion") or "sem correção") for v in vulns if v["Severity"] == "CRITICAL"})
+          with open("summary.md", "w") as f:
+              f.write(f"## SCA (Trivy): {len(vulns)} vulnerabilidades {dict(sev)}\n\n| Pacote | CVE | Versão corrigida |\n|---|---|---|\n")
+              f.writelines(f"| {p} | {c} | {fx} |\n" for p, c, fx in crit[:20])
+          print(dict(sev))
+          PY
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: out/trivy.sarif
+          category: trivy
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-sbom
+          path: out/
+
+  dast:
+    name: DAST (OWASP ZAP baseline)
+    runs-on: ubuntu-latest
+    services:
+      juiceshop:
+        image: bkimminich/juice-shop:v20.5.0
+        ports:
+          - 3000:3000
+    steps:
+      - name: Aguardar a aplicação subir
+        run: |
+          for i in $(seq 1 30); do curl -sf http://localhost:3000 >/dev/null && exit 0; sleep 5; done; exit 1
+      - name: ZAP baseline (passivo, alerta)
+        run: |
+          mkdir -p zap && chmod 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-baseline.py -t http://localhost:3000 -r zap.html -J zap.json -I
+      - name: Resumo
+        run: |
+          python3 - <<'PY'
+          import json
+          d = json.load(open("zap/zap.json"))
+          alerts = [a for s in d.get("site", []) for a in s.get("alerts", [])]
+          risk = {"3": "Alto", "2": "Médio", "1": "Baixo", "0": "Info"}
+          alerts.sort(key=lambda a: -int(a["riskcode"]))
+          with open("summary.md", "w") as f:
+              f.write(f"## DAST (ZAP baseline): {len(alerts)} tipos de alerta\n\n| Risco | Alerta | Ocorrências |\n|---|---|---|\n")
+              f.writelines(f"| {risk.get(a['riskcode'], a['riskcode'])} | {a['alert']} | {a.get('count', len(a.get('instances', [])))} |\n" for a in alerts)
+          PY
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap
+          path: zap/
