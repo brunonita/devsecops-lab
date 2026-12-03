@@ -193,3 +193,50 @@ jobs:
           print(len(r), "achados")
           PY
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+  node-mongo-api:
+    name: Node.js + MongoDB – NoSQL injection (vulnerável x corrigida)
+    runs-on: ubuntu-latest
+    env:
+      ROOT_PW: ${{ github.run_id }}-root-lab
+      APP_PW: ${{ github.run_id }}-app-lab
+    services:
+      mongo:
+        image: mongo:8.0
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: ${{ github.run_id }}-root-lab
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Usuário da aplicação com menor privilégio (readWrite só no banco bank)
+        run: |
+          docker exec ${{ job.services.mongo.id }} mongosh -u root -p "$ROOT_PW" --authenticationDatabase admin --quiet \
+            --eval "db.getSiblingDB('bank').createUser({user: 'app', pwd: '$APP_PW', roles: [{role: 'readWrite', db: 'bank'}]})"
+      - name: Testes de segurança (o ataque funciona em /vuln e falha em /safe)
+        working-directory: node-mongo-api
+        run: |
+          npm install --no-audit --no-fund
+          MONGO_URL="mongodb://app:${APP_PW}@localhost:27017/bank?authSource=bank" npm test
+      - name: SAST (Semgrep, regras JavaScript/Node) no código da API
+        run: |
+          docker run --rm -v "$PWD/node-mongo-api:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/javascript --config p/nodejs --metrics off --exclude node_modules --json-output /src/semgrep-node.json || true
+          python3 - <<'PY'
+          import json
+          r = json.load(open("node-mongo-api/semgrep-node.json"))["results"]
+          with open("summary.md", "w") as f:
+              f.write(f"## SAST Node (Semgrep): {len(r)} achados\n\n| Regra | Arquivo:linha |\n|---|---|\n")
+              f.writelines(f"| {x['check_id'].split('.')[-1]} | {x['path']}:{x['start']['line']} |\n" for x in r)
+          print(len(r), "achados")
+          PY
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"

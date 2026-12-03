@@ -5,3 +5,5 @@ bin/
 obj/
 *.trx
 semgrep-dotnet.json
+node_modules/
+semgrep-node.json

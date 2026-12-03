@@ -9,6 +9,7 @@ Laboratório de **pipeline DevSecOps** em GitHub Actions, aplicado ao [OWASP Jui
 | SCA + SBOM | Trivy | Vulnerabilidades em dependências npm e pacotes do SO da imagem; SBOM CycloneDX | Alerta + aba Security (SARIF) |
 | DAST | OWASP ZAP baseline | Varredura passiva da aplicação rodando no próprio job | Alerta + relatório HTML |
 | Testes de segurança .NET | xUnit + PostgreSQL | [API bancária ASP.NET Core](dotnet-bank-api/): 4 falhas (SQLi, BOLA, JWT, overposting) provadas em `/vuln` e corrigidas em `/safe` | **Bloqueia** se a correção regredir |
+| Testes de segurança Node/MongoDB | node:test + MongoDB 8 com autenticação | [API Node.js + Express + MongoDB](node-mongo-api/): NoSQL injection, regex do usuário com exposição de dados e mass assignment provados em `/vuln` e corrigidos em `/safe`; usuário de banco com menor privilégio | **Bloqueia** se a correção regredir |
 
 ## Decisões de segurança do próprio pipeline
 - **Actions fixadas por SHA** de commit e imagens fixadas por versão (contra tag sequestrada / supply chain).
