@@ -73,6 +73,11 @@ test('Mass assignment: /safe ignora campos fora da allowlist', async () => {
 });
 
 // ---------- Menor privilégio no banco ----------
-test('Usuário da aplicação não tem acesso administrativo ao MongoDB', async () => {
-  await assert.rejects(db.admin().command({ listDatabases: 1 }), /not authorized|Unauthorized/i);
+test('Usuário da aplicação tem menor privilégio no MongoDB', async () => {
+  // listDatabases é permitido a qualquer usuário autenticado (MongoDB 4.0.5+), mas só lista o que ele pode acessar.
+  const { databases } = await db.admin().command({ listDatabases: 1, nameOnly: true });
+  assert.deepEqual(databases.map((d) => d.name), ['bank']);
+  // Não cria usuários nem lê o banco admin.
+  await assert.rejects(client.db('admin').command({ createUser: 'intruso', pwd: 'x', roles: ['root'] }), /not authorized|Unauthorized/i);
+  await assert.rejects(client.db('admin').collection('system.users').findOne({}), /not authorized|Unauthorized/i);
 });
