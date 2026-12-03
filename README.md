@@ -8,6 +8,7 @@ Laboratório de **pipeline DevSecOps** em GitHub Actions, aplicado ao [OWASP Jui
 | SAST | Semgrep (OWASP Top 10, Node.js, TypeScript, secrets) | Análise estática do código do Juice Shop | Alerta + aba Security (SARIF) |
 | SCA + SBOM | Trivy | Vulnerabilidades em dependências npm e pacotes do SO da imagem; SBOM CycloneDX | Alerta + aba Security (SARIF) |
 | DAST | OWASP ZAP baseline | Varredura passiva da aplicação rodando no próprio job | Alerta + relatório HTML |
+| Testes de segurança .NET | xUnit + PostgreSQL | [API bancária ASP.NET Core](dotnet-bank-api/): 4 falhas (SQLi, BOLA, JWT, overposting) provadas em `/vuln` e corrigidas em `/safe` | **Bloqueia** se a correção regredir |
 
 ## Decisões de segurança do próprio pipeline
 - **Actions fixadas por SHA** de commit e imagens fixadas por versão (contra tag sequestrada / supply chain).
@@ -20,5 +21,5 @@ Ver [TRIAGEM.md](TRIAGEM.md): verdadeiro × falso positivo, impacto e correção
 
 ## Próximos passos
 - [ ] Correções em PR no código do Juice Shop (SQL injection, NoSQL injection, autorização)
-- [ ] Revisão de código C#/.NET com Semgrep + leitura manual
+- [x] Revisão de código C#/.NET com Semgrep + leitura manual ([dotnet-bank-api](dotnet-bank-api/))
 - [ ] GitHub Actions assumindo role na AWS via OIDC (sem chave fixa)

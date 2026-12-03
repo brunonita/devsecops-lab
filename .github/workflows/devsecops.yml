@@ -152,3 +152,44 @@ jobs:
         with:
           name: zap
           path: zap/
+
+  dotnet-bank-api:
+    name: .NET – API bancária (vulnerável x corrigida)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ${{ github.run_id }}-lab
+          POSTGRES_DB: bank
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Testes de segurança (o ataque funciona em /vuln e falha em /safe)
+        env:
+          ConnectionStrings__Bank: Host=localhost;Port=5432;Database=bank;Username=postgres;Password=${{ github.run_id }}-lab
+        run: |
+          export Jwt__Key="$(openssl rand -hex 32)"   # segredo efêmero, nunca no código
+          dotnet test dotnet-bank-api/tests/BankApi.Tests --logger "console;verbosity=normal" --logger "trx;LogFileName=results.trx"
+      - name: SAST (Semgrep, regras C#) no código da API
+        run: |
+          docker run --rm -v "$PWD/dotnet-bank-api:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/csharp --config p/secrets --metrics off --json-output /src/semgrep-dotnet.json || true
+          python3 - <<'PY'
+          import json
+          r = json.load(open("dotnet-bank-api/semgrep-dotnet.json"))["results"]
+          with open("summary.md", "w") as f:
+              f.write(f"## SAST C# (Semgrep): {len(r)} achados\n\n| Regra | Arquivo:linha |\n|---|---|\n")
+              f.writelines(f"| {x['check_id'].split('.')[-1]} | {x['path']}:{x['start']['line']} |\n" for x in r)
+          print(len(r), "achados")
+          PY
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"

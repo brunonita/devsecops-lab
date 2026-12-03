@@ -1,3 +1,7 @@
 target/
 out/
 zap/
+bin/
+obj/
+*.trx
+semgrep-dotnet.json
