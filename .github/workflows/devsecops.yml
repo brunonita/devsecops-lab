@@ -21,7 +21,7 @@ env:
   GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
   SEMGREP_IMAGE: semgrep/semgrep:1.188.0
   TRIVY_IMAGE: aquasec/trivy:0.77.0
-  ZAP_IMAGE: zaproxy/zap-stable:latest
+  ZAP_IMAGE: zaproxy/zap-stable:2.17.1
 
 jobs:
   secrets-gate:
