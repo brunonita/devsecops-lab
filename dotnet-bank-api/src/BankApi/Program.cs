@@ -40,7 +40,8 @@ builder.Services
             ClockSkew = TimeSpan.FromSeconds(30),
         };
     });
-builder.Services.AddAuthorization();
+// RBAC: só o papel "approver" chega ao endpoint de aprovação.
+builder.Services.AddAuthorization(o => o.AddPolicy("Approver", p => p.RequireClaim("role", "approver")));
 
 var app = builder.Build();
 app.UseAuthentication();
@@ -102,6 +103,16 @@ vuln.MapPost("/register", async (UserEntity u, NpgsqlDataSource db) =>
     return Results.Ok(new { id, role });
 });
 
+// V5 – Autorização por função quebrada (OWASP API5): qualquer usuário autenticado aprova, até quem criou o pagamento.
+vuln.MapPost("/payments/{id:int}/approve", async (int id, ClaimsPrincipal user, NpgsqlDataSource db) =>
+{
+    if (!int.TryParse(user.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId)) return Results.Unauthorized();
+    await using var cmd = db.CreateCommand("UPDATE payments SET status = 'approved', approved_by = $2 WHERE id = $1");
+    cmd.Parameters.AddWithValue(id);
+    cmd.Parameters.AddWithValue(userId);
+    return await cmd.ExecuteNonQueryAsync() == 1 ? Results.Ok(new { id, status = "approved" }) : Results.NotFound();
+}).RequireAuthorization();
+
 // ===================== CORRIGIDO =====================
 var safe = app.MapGroup("/safe");
 
@@ -143,10 +154,49 @@ safe.MapPost("/register", async (RegisterRequest req, NpgsqlDataSource db) =>
     return Results.Ok(new { id, role = "customer" });
 });
 
+// Criação de pagamento: só a partir de conta do próprio usuário e com valor positivo.
+safe.MapPost("/payments", async (PaymentRequest req, ClaimsPrincipal user, NpgsqlDataSource db) =>
+{
+    if (!int.TryParse(user.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId)) return Results.Unauthorized();
+    if (req.Amount <= 0) return Results.BadRequest();
+    await using var cmd = db.CreateCommand("""
+        INSERT INTO payments (account_id, created_by, amount)
+        SELECT id, owner_id, $3 FROM accounts WHERE id = $1 AND owner_id = $2
+        RETURNING id
+        """);
+    cmd.Parameters.AddWithValue(req.AccountId);
+    cmd.Parameters.AddWithValue(userId);
+    cmd.Parameters.AddWithValue(req.Amount);
+    return await cmd.ExecuteScalarAsync() is int id ? Results.Ok(new { id }) : Results.NotFound();
+}).RequireAuthorization();
+
+// F5 – Três camadas: RBAC (policy), ABAC (alçada do aprovador) e segregação de funções (quem cria não aprova).
+// Papel e alçada são relidos do banco: revogar o acesso vale na hora, sem esperar o token expirar.
+// Tudo em um único UPDATE, para não haver intervalo entre a checagem e a aprovação.
+safe.MapPost("/payments/{id:int}/approve", async (int id, ClaimsPrincipal user, NpgsqlDataSource db) =>
+{
+    if (!int.TryParse(user.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId)) return Results.Unauthorized();
+    await using var cmd = db.CreateCommand("""
+        UPDATE payments p SET status = 'approved', approved_by = u.id
+        FROM users u
+        WHERE p.id = $1 AND u.id = $2
+          AND p.status = 'pending'
+          AND u.role = 'approver'
+          AND p.amount <= u.approval_limit
+          AND p.created_by <> u.id
+        """);
+    cmd.Parameters.AddWithValue(id);
+    cmd.Parameters.AddWithValue(userId);
+    if (await cmd.ExecuteNonQueryAsync() == 1) return Results.Ok(new { id, status = "approved" });
+    app.Logger.LogWarning("Aprovação negada: pagamento {PaymentId}, usuário {UserId}", id, userId);
+    return Results.StatusCode(StatusCodes.Status403Forbidden);
+}).RequireAuthorization("Approver");
+
 app.Run();
 
 public record LoginRequest(string Email, string Password);
 public record RegisterRequest(string Email, string Password);
+public record PaymentRequest(int AccountId, decimal Amount);
 
 public class UserEntity
 {
@@ -169,31 +219,36 @@ static class Db
     public static async Task InitAsync(NpgsqlDataSource db)
     {
         await using (var ddl = db.CreateCommand("""
+            DROP TABLE IF EXISTS payments;
             DROP TABLE IF EXISTS accounts;
             DROP TABLE IF EXISTS users;
-            CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL);
+            CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, approval_limit NUMERIC NOT NULL DEFAULT 0);
             CREATE TABLE accounts (id SERIAL PRIMARY KEY, owner_id INT NOT NULL REFERENCES users(id), balance NUMERIC NOT NULL);
+            CREATE TABLE payments (id SERIAL PRIMARY KEY, account_id INT NOT NULL REFERENCES accounts(id), created_by INT NOT NULL REFERENCES users(id),
+                amount NUMERIC NOT NULL CHECK (amount > 0), status TEXT NOT NULL DEFAULT 'pending', approved_by INT REFERENCES users(id));
             """))
         {
             await ddl.ExecuteNonQueryAsync();
         }
 
-        (string Email, string Password, string Role)[] users =
+        (string Email, string Password, string Role, decimal Limit)[] users =
         [
-            ("alice@bank.local", "alice-pass", "customer"), // id 1
-            ("bob@bank.local", "bob-pass", "customer"),     // id 2
-            ("admin@bank.local", Guid.NewGuid().ToString(), "admin"), // id 3, senha desconhecida
+            ("alice@bank.local", "alice-pass", "customer", 0), // id 1
+            ("bob@bank.local", "bob-pass", "customer", 0),     // id 2
+            ("admin@bank.local", Guid.NewGuid().ToString(), "admin", 0), // id 3, senha desconhecida
+            ("carla@bank.local", "carla-pass", "approver", 10000), // id 4, alçada de 10 mil
         ];
         foreach (var u in users)
         {
-            await using var cmd = db.CreateCommand("INSERT INTO users (email, password_hash, role) VALUES ($1, $2, $3)");
+            await using var cmd = db.CreateCommand("INSERT INTO users (email, password_hash, role, approval_limit) VALUES ($1, $2, $3, $4)");
             cmd.Parameters.AddWithValue(u.Email);
             cmd.Parameters.AddWithValue(Crypto.Hash(u.Password));
             cmd.Parameters.AddWithValue(u.Role);
+            cmd.Parameters.AddWithValue(u.Limit);
             await cmd.ExecuteNonQueryAsync();
         }
 
-        await using var acc = db.CreateCommand("INSERT INTO accounts (owner_id, balance) VALUES (1, 1000.00), (2, 250000.00)");
+        await using var acc = db.CreateCommand("INSERT INTO accounts (owner_id, balance) VALUES (1, 1000.00), (2, 250000.00), (4, 50000.00)");
         await acc.ExecuteNonQueryAsync();
     }
 }

@@ -116,4 +116,70 @@ public class SecurityTests(WebApplicationFactory<Program> factory) : IClassFixtu
             new { email = $"{Guid.NewGuid()}@x.local", password = "p", role = "admin" });
         Assert.Equal("customer", (await res.Content.ReadFromJsonAsync<RegisterResponse>())!.Role);
     }
+
+    // ---------- V5/F5: RBAC, ABAC e segregação de funções ----------
+    private async Task<string> LoginAsync(string name)
+    {
+        var res = await _client.PostAsJsonAsync("/safe/login", new { email = $"{name}@bank.local", password = $"{name}-pass" });
+        res.EnsureSuccessStatusCode();
+        return (await res.Content.ReadFromJsonAsync<TokenResponse>())!.Token;
+    }
+
+    private async Task<HttpResponseMessage> PostAsync(string url, string token, object? body = null)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body ?? new { }) };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await _client.SendAsync(req);
+    }
+
+    private record PaymentResponse(int Id);
+
+    private async Task<int> CreatePaymentAsync(string token, int accountId, decimal amount)
+    {
+        var res = await PostAsync("/safe/payments", token, new { accountId, amount });
+        res.EnsureSuccessStatusCode();
+        return (await res.Content.ReadFromJsonAsync<PaymentResponse>())!.Id;
+    }
+
+    [Fact]
+    public async Task Aprovacao_Vuln_ClienteAprovaOProprioPagamento()
+    {
+        var alice = await LoginAsync("alice");
+        var id = await CreatePaymentAsync(alice, 1, 500);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync($"/vuln/payments/{id}/approve", alice)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Rbac_Safe_ClienteNaoAprova()
+    {
+        var alice = await LoginAsync("alice");
+        var id = await CreatePaymentAsync(alice, 1, 500);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync($"/safe/payments/{id}/approve", alice)).StatusCode);
+    }
+
+    [Fact]
+    public async Task SegregacaoDeFuncoes_Safe_AprovadorNaoAprovaOQueCriou()
+    {
+        var carla = await LoginAsync("carla");
+        var id = await CreatePaymentAsync(carla, 3, 500);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync($"/safe/payments/{id}/approve", carla)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Abac_Safe_AprovadorRespeitaAAlcada()
+    {
+        var (alice, carla) = (await LoginAsync("alice"), await LoginAsync("carla"));
+        var acima = await CreatePaymentAsync(alice, 1, 10000.01m);
+        var dentro = await CreatePaymentAsync(alice, 1, 10000m);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync($"/safe/payments/{acima}/approve", carla)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync($"/safe/payments/{dentro}/approve", carla)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync($"/safe/payments/{dentro}/approve", carla)).StatusCode); // não aprova duas vezes
+    }
+
+    [Fact]
+    public async Task Pagamento_Safe_NaoUsaContaDeOutroUsuario()
+    {
+        var alice = await LoginAsync("alice");
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync("/safe/payments", alice, new { accountId = 2, amount = 10 })).StatusCode);
+    }
 }
